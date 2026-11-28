@@ -4930,6 +4930,7 @@ function renderWriterBooks() {
 
 function normaliseWriterBook(book) {
   const b = book || {};
+  b.chapterOrderManual = !!b.chapterOrderManual;
   b.chapters = (Array.isArray(b.chapters) ? b.chapters : []).map((c, i) => {
     const platformChapterId = String(c.platformChapterId
       || (window.WriterSync ? window.WriterSync.remoteChapterId(c) : '') || '');
@@ -4969,6 +4970,7 @@ async function openWriterBook(bookId) {
     $('#writerBookName').textContent = writerEditorBook.name || '未命名作品';
     $('#pageCrumb').textContent = ` / ${writerEditorBook.name || '未命名作品'}`;
     writerResetSession();
+    resetWriterChapterDrag();
     renderWriterChapterList();
     loadWriterChapter();
     $('#writerContent').focus();
@@ -5101,9 +5103,7 @@ async function pullWriterBookNewChapters(localEntry, remoteBook, onStep) {
       content: c.content || '',
     };
   });
-  const chapters = window.ChapterOrder.displayChapters({
-    chapters: localBook.chapters.concat(fetched),
-  });
+  const chapters = window.ChapterOrder.mergeChapters(localBook, fetched);
   await window.api.writer.save({
     ...localBook,
     bookId: localBook.bookId,
@@ -5111,6 +5111,7 @@ async function pullWriterBookNewChapters(localEntry, remoteBook, onStep) {
     cover: remoteBook.cover || localBook.cover || '',
     source: localBook.source === 'local' ? 'author' : (localBook.source || 'author'),
     platformBookId,
+    chapterOrderManual: !!localBook.chapterOrderManual,
     chapters,
   });
   return {
@@ -5244,6 +5245,8 @@ function writerChapterStatus(chapter) {
 
 function renderWriterChapterList() {
   if (!writerEditorBook) return;
+  const list = $('#writerChapterList');
+  const prevScrollTop = list.scrollTop;
   const query = $('#writerChapterSearch').value.trim().toLowerCase();
   const groups = new Map();
   writerDisplayChapters(writerEditorBook).forEach((chapter) => {
@@ -5251,28 +5254,33 @@ function renderWriterChapterList() {
     if (!groups.has(chapter.volume)) groups.set(chapter.volume, []);
     groups.get(chapter.volume).push(chapter);
   });
-  $('#writerChapterList').innerHTML = [...groups.entries()].map(([volume, chapters]) => `
-    <div class="writer-volume ${writerCollapsedVolumes.has(volume) && !query ? 'is-collapsed' : ''}">
+  list.innerHTML = [...groups.entries()].map(([volume, chapters]) => `
+    <div class="writer-volume ${writerCollapsedVolumes.has(volume) && !query ? 'is-collapsed' : ''}"
+         data-writer-volume="${escapeHtml(volume)}">
       <button class="writer-volume-name" data-writer-volume-toggle="${escapeHtml(volume)}" type="button"
-              title="${writerCollapsedVolumes.has(volume) && !query ? '展开分卷' : '收起分卷'}">
+              title="${writerCollapsedVolumes.has(volume) && !query ? '展开分卷（可将章节拖到此处归入本卷）' : '收起分卷（可将章节拖到此处移到本卷开头）'}">
         <b>${writerCollapsedVolumes.has(volume) && !query ? '▸' : '▾'}</b>
         <span class="writer-volume-title">${escapeHtml(volume)}</span><small>${chapters.length}章</small>
       </button>
       <div class="writer-volume-chapters">
       ${chapters.map((chapter) => `
-        <div class="writer-chapter-row">
+        <div class="writer-chapter-row" draggable="true"
+             data-writer-chapter-row="${escapeHtml(String(chapter.id))}"
+             data-writer-chapter-volume="${escapeHtml(volume)}">
           <button class="writer-chapter-item ${String(chapter.id) === String(writerChapterId) ? 'is-active' : ''}"
                   data-writer-chapter="${escapeHtml(String(chapter.id))}" type="button">
+            <span class="writer-chapter-grip" aria-hidden="true" title="拖动调整章节位置">⋮⋮</span>
             <span class="writer-chapter-title" title="${escapeHtml(chapter.title)}">${escapeHtml(chapter.title)}</span>
             <em class="writer-chapter-status${chapter.conflict ? ' is-conflict' : ''}">${writerChapterStatus(chapter)}${chapter.conflict ? '·冲突' : ''}</em>
             <small>${writerFormatNumber(writerWordCount(chapter.content))}</small>
           </button>
           <button class="writer-chapter-remove" data-writer-chapter-delete="${escapeHtml(String(chapter.id))}"
-                  type="button" title="删除章节" aria-label="删除 ${escapeHtml(chapter.title)}">×</button>
+                  draggable="false" type="button" title="删除章节" aria-label="删除 ${escapeHtml(chapter.title)}">×</button>
         </div>`).join('')}
       </div>
     </div>
   `).join('');
+  list.scrollTop = prevScrollTop;
 }
 
 function syncWriterChapterFromForm() {
@@ -5861,7 +5869,11 @@ async function writerPerformSave(auto) {
       $('#writerSaveState').textContent = '未保存';
       $('#writerBottomState').textContent = '有新的修改等待保存…';
     }
-    renderWriterChapterList();
+    if (writerDragChapterId) {
+      writerChapterListDeferredRender = true;
+    } else {
+      renderWriterChapterList();
+    }
     refreshBuiltInIncomeEditorStat().catch((err) => console.error('刷新本章稿费失败', err));
     // 保存后主动唤醒插件指标；后台异常时会自动重建一次。
     syncPluginBackgrounds(true).catch((err) => console.error('刷新插件指标失败', err));
@@ -6007,6 +6019,8 @@ $('#btnWriterBack').addEventListener('click', async () => {
   if (!(await writerFlushBeforeAction())) return;
   writerEditorBook = null;
   writerChapterId = '';
+  writerChapterListDeferredRender = false;
+  resetWriterChapterDrag();
   $('#writerEditor').hidden = true;
   $('#writerLibrary').hidden = false;
   $('#pageCrumb').textContent = '';
@@ -6054,6 +6068,237 @@ $('#writerChapterList').addEventListener('click', async (e) => {
   loadWriterChapter();
   $('#writerContent').focus();
 });
+
+// -------------------------------------------------- 码字区：章节拖动排序
+// 只写自定义 MIME、不写 text/plain：防止用户拖歪落进正文 textarea 时把章节 id 粘贴进正文。
+const WRITER_CHAPTER_DRAG_MIME = 'application/x-ciweimao-chapter';
+let writerDragChapterId = '';
+let writerDragBlocked = false;
+let writerDropTarget = null;
+let writerDragExpandTimer = null;
+let writerDragExpandVolume = '';
+let writerDragScrollFrame = 0;
+let writerDragScrollSpeed = 0;
+let writerChapterListDeferredRender = false;
+
+function clearWriterDropIndicator() {
+  if (writerDropTarget && writerDropTarget.el) {
+    writerDropTarget.el.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-into');
+  }
+  writerDropTarget = null;
+}
+
+function clearWriterDragExpandTimer() {
+  clearTimeout(writerDragExpandTimer);
+  writerDragExpandTimer = null;
+  writerDragExpandVolume = '';
+}
+
+function stopWriterDragAutoScroll() {
+  writerDragScrollSpeed = 0;
+  if (writerDragScrollFrame) {
+    cancelAnimationFrame(writerDragScrollFrame);
+    writerDragScrollFrame = 0;
+  }
+}
+
+function updateWriterDragAutoScroll(list, clientY) {
+  const rect = list.getBoundingClientRect();
+  const edge = 40;
+  let speed = 0;
+  if (clientY < rect.top + edge) {
+    const ratio = Math.max(0, Math.min(1, (rect.top + edge - clientY) / edge));
+    speed = -Math.round(3 + ratio * 11);
+  } else if (clientY > rect.bottom - edge) {
+    const ratio = Math.max(0, Math.min(1, (clientY - (rect.bottom - edge)) / edge));
+    speed = Math.round(3 + ratio * 11);
+  }
+  writerDragScrollSpeed = speed;
+  if (!speed) {
+    stopWriterDragAutoScroll();
+    return;
+  }
+  if (!writerDragScrollFrame) {
+    const step = () => {
+      if (!writerDragChapterId || !writerDragScrollSpeed) {
+        writerDragScrollFrame = 0;
+        return;
+      }
+      list.scrollTop += writerDragScrollSpeed;
+      writerDragScrollFrame = requestAnimationFrame(step);
+    };
+    writerDragScrollFrame = requestAnimationFrame(step);
+  }
+}
+
+function setWriterDropTarget(next) {
+  if (
+    writerDropTarget
+    && next
+    && writerDropTarget.el === next.el
+    && writerDropTarget.type === next.type
+    && writerDropTarget.position === next.position
+  ) {
+    return;
+  }
+  clearWriterDropIndicator();
+  writerDropTarget = next;
+  if (!next || !next.el) return;
+  if (next.type === 'volume') {
+    next.el.classList.add('is-drop-into');
+  } else {
+    next.el.classList.add(next.position === 'before' ? 'is-drop-before' : 'is-drop-after');
+  }
+}
+
+function resetWriterChapterDrag() {
+  clearWriterDropIndicator();
+  clearWriterDragExpandTimer();
+  stopWriterDragAutoScroll();
+  const dragging = $('#writerChapterList').querySelector('.writer-chapter-row.is-dragging');
+  if (dragging) dragging.classList.remove('is-dragging');
+  writerDragChapterId = '';
+  writerDragBlocked = false;
+  if (writerChapterListDeferredRender) {
+    writerChapterListDeferredRender = false;
+    renderWriterChapterList();
+  }
+}
+
+function resolveWriterDropTargetFromEvent(list, e, sourceId) {
+  const draggedRow = list.querySelector('.writer-chapter-row.is-dragging');
+  const volumeBtn = e.target && e.target.closest ? e.target.closest('[data-writer-volume-toggle]') : null;
+  if (volumeBtn) {
+    const volume = volumeBtn.dataset.writerVolumeToggle;
+    const volumeBox = volumeBtn.closest('.writer-volume');
+    const collapsed = !!(volumeBox && volumeBox.classList.contains('is-collapsed'));
+    return { type: 'volume', volume, position: collapsed ? 'end' : 'start', el: volumeBtn, collapsed };
+  }
+  const row = e.target && e.target.closest ? e.target.closest('[data-writer-chapter-row]') : null;
+  if (row) {
+    if (row === draggedRow || row.dataset.writerChapterRow === sourceId) return null;
+    const rect = row.getBoundingClientRect();
+    const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    if (
+      draggedRow
+      && row.parentElement === draggedRow.parentElement
+      && ((position === 'after' && row.nextElementSibling === draggedRow)
+        || (position === 'before' && row.previousElementSibling === draggedRow))
+    ) {
+      return null;
+    }
+    return { type: 'chapter', chapterId: row.dataset.writerChapterRow, position, el: row };
+  }
+  const rows = list.querySelectorAll('[data-writer-chapter-row]');
+  const lastRow = rows.length ? rows[rows.length - 1] : null;
+  if (lastRow && lastRow !== draggedRow && lastRow.dataset.writerChapterRow !== sourceId) {
+    const lastRect = lastRow.getBoundingClientRect();
+    if (e.clientY >= lastRect.bottom) {
+      return { type: 'chapter', chapterId: lastRow.dataset.writerChapterRow, position: 'after', el: lastRow };
+    }
+  }
+  return null;
+}
+
+function applyWriterChapterDrop(sourceId, target) {
+  if (!writerEditorBook || !sourceId || !target) return false;
+  syncWriterChapterFromForm();
+  const current = writerEditorBook.chapters.find((c) => String(c.id) === String(sourceId));
+  const prevVolume = current ? current.volume : '';
+  const moved = window.ChapterOrder.moveChapter(writerEditorBook, sourceId, target);
+  if (!moved.changed) return false;
+  writerEditorBook.chapters = moved.chapters;
+  writerEditorBook.chapterOrderManual = true;
+  if (moved.volume) writerCollapsedVolumes.delete(moved.volume);
+  renderWriterChapterList();
+  markWriterDirty();
+  $('#writerBottomState').textContent = moved.volume && moved.volume !== prevVolume
+    ? `已将章节移至「${moved.volume}」，正在自动保存…`
+    : '已调整章节顺序，正在自动保存…';
+  return true;
+}
+
+const writerChapterListEl = $('#writerChapterList');
+
+writerChapterListEl.addEventListener('mousedown', (e) => {
+  writerDragBlocked = !!(e.target && e.target.closest && e.target.closest('[data-writer-chapter-delete]'));
+});
+
+writerChapterListEl.addEventListener('dragstart', (e) => {
+  const row = e.target && e.target.closest ? e.target.closest('[data-writer-chapter-row]') : null;
+  if (!row || !writerEditorBook || writerDragBlocked) {
+    e.preventDefault();
+    return;
+  }
+  const chapterId = row.dataset.writerChapterRow;
+  if (!chapterId) {
+    e.preventDefault();
+    return;
+  }
+  writerDragChapterId = chapterId;
+  row.classList.add('is-dragging');
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData(WRITER_CHAPTER_DRAG_MIME, chapterId); } catch (_) { /* ignore */ }
+  }
+});
+
+writerChapterListEl.addEventListener('dragover', (e) => {
+  const sourceId = writerDragChapterId;
+  if (!sourceId || !writerEditorBook) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  updateWriterDragAutoScroll(writerChapterListEl, e.clientY);
+
+  const next = resolveWriterDropTargetFromEvent(writerChapterListEl, e, sourceId);
+  if (next && next.type === 'volume' && next.collapsed) {
+    if (writerDragExpandVolume !== next.volume) {
+      clearWriterDragExpandTimer();
+      writerDragExpandVolume = next.volume;
+      const targetVolume = next.volume;
+      writerDragExpandTimer = setTimeout(() => {
+        writerDragExpandTimer = null;
+        if (!writerDragChapterId) return;
+        writerCollapsedVolumes.delete(targetVolume);
+        renderWriterChapterList();
+        const activeRow = [...writerChapterListEl.querySelectorAll('[data-writer-chapter-row]')]
+          .find((el) => el.dataset.writerChapterRow === writerDragChapterId);
+        if (activeRow) activeRow.classList.add('is-dragging');
+      }, 450);
+    }
+  } else {
+    clearWriterDragExpandTimer();
+  }
+  setWriterDropTarget(next);
+});
+
+writerChapterListEl.addEventListener('dragleave', (e) => {
+  if (!writerDragChapterId) return;
+  if (!e.relatedTarget || !writerChapterListEl.contains(e.relatedTarget)) {
+    clearWriterDropIndicator();
+    clearWriterDragExpandTimer();
+    stopWriterDragAutoScroll();
+  }
+});
+
+writerChapterListEl.addEventListener('drop', (e) => {
+  const sourceId = writerDragChapterId
+    || (e.dataTransfer && e.dataTransfer.getData && e.dataTransfer.getData(WRITER_CHAPTER_DRAG_MIME))
+    || '';
+  if (!sourceId || !writerEditorBook) return;
+  e.preventDefault();
+  const resolved = writerDropTarget || resolveWriterDropTargetFromEvent(writerChapterListEl, e, sourceId);
+  const target = resolved
+    ? (resolved.type === 'volume'
+      ? { volume: resolved.volume, position: resolved.position }
+      : { chapterId: resolved.chapterId, position: resolved.position })
+    : null;
+  writerChapterListDeferredRender = false;
+  resetWriterChapterDrag();
+  if (target) applyWriterChapterDrop(sourceId, target);
+});
+
+writerChapterListEl.addEventListener('dragend', resetWriterChapterDrag);
 
 $('#writerChapterSearch').addEventListener('input', renderWriterChapterList);
 

@@ -197,6 +197,9 @@ function saveBook(dataDir, payload) {
   const source = String(p.source || old.source || 'local');
   const pinned = p.pinned === undefined ? !!old.pinned : !!p.pinned;
   const pinnedAt = pinned ? (Number(p.pinnedAt) || Number(old.pinnedAt) || now) : 0;
+  const chapterOrderManual = p.chapterOrderManual === undefined
+    ? !!old.chapterOrderManual
+    : !!p.chapterOrderManual;
   const book = {
     ...old,
     bookId,
@@ -205,6 +208,7 @@ function saveBook(dataDir, payload) {
     source,
     pinned,
     pinnedAt,
+    chapterOrderManual,
     platformBookId: String(p.platformBookId || old.platformBookId || (source === 'author' ? bookId : ''))
       .replace(/[^0-9A-Za-z_-]/g, ''),
     createdAt: Number(old.createdAt) || Number(p.createdAt) || now,

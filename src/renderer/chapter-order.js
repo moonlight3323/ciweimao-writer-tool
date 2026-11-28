@@ -59,11 +59,34 @@
   }
 
   /**
+   * 按分卷首次出现的顺序把章节聚成卷组，组内保持原相对顺序。
+   * 用于手动排序模式：不按章节号重排，但保证同一卷的章节始终连续在一起。
+   */
+  function groupByVolumeOrder(chapters) {
+    const groups = new Map();
+    chapters.forEach((chapter) => {
+      const volume = chapter && chapter.volume;
+      if (!groups.has(volume)) groups.set(volume, []);
+      groups.get(volume).push(chapter);
+    });
+    return [...groups.values()].flat();
+  }
+
+  /**
    * 返回按显示顺序排好的章节数组（不改动入参）。
-   * @param {Object} book { chapters: [{ title, volume }] }
+   *
+   * - 默认（未手动排过序）：卷内按章节号升序、卷间按最小章节号升序；
+   * - 手动排过序（book.chapterOrderManual === true）：尊重用户拖出来的顺序，
+   *   只确保同一卷的章节聚在一起，不再按标题里的数字重新洗牌。
+   *
+   * @param {Object} book { chapters: [{ title, volume }], chapterOrderManual?: boolean }
    */
   function displayChapters(book) {
     const chapters = Array.isArray(book && book.chapters) ? book.chapters : [];
+    if (book && book.chapterOrderManual) {
+      return groupByVolumeOrder(chapters);
+    }
+
     const groups = new Map();
     chapters.forEach((chapter) => {
       const volume = chapter.volume;
@@ -108,7 +131,99 @@
     return entries.flatMap((entry) => entry.list);
   }
 
-  const api = { numberFromText, chapterSeq, displayChapters };
+  function orderChanged(before, after) {
+    if (before.length !== after.length) return true;
+    for (let i = 0; i < before.length; i += 1) {
+      if (String(before[i].id) !== String(after[i].id) || before[i].volume !== after[i].volume) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 拖动章节调整位置（纯函数，不改动入参）。
+   *
+   * 始终从当前显示顺序出发计算目标位置：即便这本书此前从未手动排过序、
+   * 底层数组里还是混合顺序，第一次拖动也一定从用户眼前看到的顺序起算。
+   *
+   * @param {Object} book { chapters, chapterOrderManual }
+   * @param {string|number} sourceId 被拖动的章节 id
+   * @param {{ chapterId?: string|number, position?: 'before'|'after'|'start'|'end', volume?: string }} target
+   * @returns {{ chapters: Array, changed: boolean, volume: string }}
+   */
+  function moveChapter(book, sourceId, target) {
+    const ordered = displayChapters(book);
+    const sid = String(sourceId == null ? '' : sourceId);
+    if (!sid || !target || typeof target !== 'object') {
+      return { chapters: ordered, changed: false, volume: '' };
+    }
+    const sourceIdx = ordered.findIndex((c) => String(c.id) === sid);
+    if (sourceIdx < 0) return { chapters: ordered, changed: false, volume: '' };
+
+    const source = ordered[sourceIdx];
+    const rest = ordered.slice(0, sourceIdx).concat(ordered.slice(sourceIdx + 1));
+
+    // 情况 1：拖到另一章的前面或后面（可跨卷，落点卷随目标章）
+    if (target.chapterId != null && String(target.chapterId) !== '') {
+      const tid = String(target.chapterId);
+      if (tid === sid) return { chapters: ordered, changed: false, volume: source.volume };
+      const targetIdx = rest.findIndex((c) => String(c.id) === tid);
+      if (targetIdx < 0) return { chapters: ordered, changed: false, volume: source.volume };
+      const destVolume = rest[targetIdx].volume;
+      const moved = { ...source, volume: destVolume };
+      const insertAt = target.position === 'after' ? targetIdx + 1 : targetIdx;
+      rest.splice(insertAt, 0, moved);
+      const next = groupByVolumeOrder(rest);
+      return { chapters: next, changed: orderChanged(ordered, next), volume: destVolume };
+    }
+
+    // 情况 2：拖到分卷标题上（归入该卷的开头或末尾）
+    if (target.volume != null && String(target.volume) !== '') {
+      const destVolume = String(target.volume);
+      const moved = { ...source, volume: destVolume };
+      let firstIdx = -1;
+      let lastIdx = -1;
+      for (let i = 0; i < rest.length; i += 1) {
+        if (rest[i].volume === destVolume) {
+          if (firstIdx < 0) firstIdx = i;
+          lastIdx = i;
+        }
+      }
+      if (firstIdx < 0) {
+        // 原卷只剩这一章且拖回了自己卷头 → 放回原位（无变化）；若是新卷则追加到末尾
+        if (source.volume === destVolume) {
+          return { chapters: ordered, changed: false, volume: destVolume };
+        }
+        rest.push(moved);
+      } else {
+        const insertAt = target.position === 'start' ? firstIdx : lastIdx + 1;
+        rest.splice(insertAt, 0, moved);
+      }
+      const next = groupByVolumeOrder(rest);
+      return { chapters: next, changed: orderChanged(ordered, next), volume: destVolume };
+    }
+
+    return { chapters: ordered, changed: false, volume: source.volume };
+  }
+
+  /**
+   * 增量同步合入新章节时的排序：
+   * - 未手动排过序的书：整本按章节号重新排顺；
+   * - 已手动排过序的书：保留本地既有顺序，只把新拉下来的章节排成正序并追加进各自的分卷。
+   */
+  function mergeChapters(book, incoming) {
+    const added = Array.isArray(incoming) ? incoming : [];
+    const existing = Array.isArray(book && book.chapters) ? book.chapters : [];
+    if (!book || !book.chapterOrderManual) {
+      return displayChapters({ chapters: existing.concat(added) });
+    }
+    const base = displayChapters(book);
+    const orderedAdded = displayChapters({ chapters: added });
+    return groupByVolumeOrder(base.concat(orderedAdded));
+  }
+
+  const api = { numberFromText, chapterSeq, displayChapters, moveChapter, mergeChapters };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.ChapterOrder = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

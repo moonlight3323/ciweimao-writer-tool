@@ -3109,20 +3109,45 @@ body.is-locked { overflow: hidden; }
   cursor: pointer;
 }
 .writer-volume-name:hover { background: var(--surface-3); color: var(--text); }
+.writer-volume-name.is-drop-into {
+  background: var(--accent-weak);
+  color: var(--accent-ink);
+  box-shadow: inset 0 0 0 1.5px var(--accent-line);
+}
 .writer-volume-name b { width: 11px; color: var(--text-3); font-size: 10px; }
 .writer-volume-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .writer-volume-name small { color: var(--text-3); font-weight: 400; }
 .writer-volume.is-collapsed .writer-volume-chapters { display: none; }
-.writer-chapter-row { display: flex; align-items: center; gap: 3px; }
+.writer-chapter-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.writer-chapter-row.is-dragging { opacity: .38; }
+.writer-chapter-row.is-drop-before::before,
+.writer-chapter-row.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent-line);
+  pointer-events: none;
+  z-index: 2;
+}
+.writer-chapter-row.is-drop-before::before { top: -1px; }
+.writer-chapter-row.is-drop-after::after { bottom: -1px; }
 .writer-chapter-item {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   border: 0;
   border-radius: 6px;
-  padding: 7px 8px 7px 19px;
+  padding: 7px 8px 7px 5px;
   background: transparent;
   color: var(--text-2);
   font: inherit;
@@ -3130,6 +3155,22 @@ body.is-locked { overflow: hidden; }
   text-align: left;
   cursor: pointer;
 }
+.writer-chapter-row.is-dragging .writer-chapter-item { cursor: grabbing; }
+.writer-chapter-grip {
+  flex: 0 0 11px;
+  width: 11px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: -1px;
+  color: var(--text-3);
+  opacity: .28;
+  cursor: grab;
+  user-select: none;
+  transition: opacity .12s ease;
+}
+.writer-chapter-row:hover .writer-chapter-grip,
+.writer-chapter-item.is-active .writer-chapter-grip { opacity: .82; }
 .writer-chapter-item .writer-chapter-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .writer-chapter-status { flex: 0 0 auto; color: var(--text-3); font-size: 9px; font-style: normal; }
 .writer-chapter-status.is-conflict { color: var(--danger-ink); }

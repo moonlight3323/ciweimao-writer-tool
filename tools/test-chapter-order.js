@@ -10,7 +10,13 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { numberFromText, chapterSeq, displayChapters } = require('../src/renderer/chapter-order.js');
+const {
+  numberFromText,
+  chapterSeq,
+  displayChapters,
+  moveChapter,
+  mergeChapters,
+} = require('../src/renderer/chapter-order.js');
 
 const titles = (list) => list.map((c) => c.title);
 
@@ -130,4 +136,129 @@ test('numberFromText 认不出来时返回 NaN，供调用方判断', () => {
   // 空串按旧实现是 0（不是 NaN）；chapterSeq 里的正则先挡掉了空串，走不到这一步
   assert.equal(numberFromText(''), 0);
   assert.equal(chapterSeq(''), null);
+});
+
+test('手动排序模式（chapterOrderManual=true）保持用户拖出来的顺序，不再按章号重排', () => {
+  const book = {
+    chapterOrderManual: true,
+    chapters: [
+      { id: 'c3', title: '第3章 转', volume: '第一卷' },
+      { id: 'c1', title: '第1章 起', volume: '第一卷' },
+      { id: 'c2', title: '第2章 承', volume: '第一卷' },
+      { id: 'c0', title: '序章', volume: '第二卷' },
+    ],
+  };
+  assert.deepEqual(displayChapters(book).map((c) => c.id), ['c3', 'c1', 'c2', 'c0']);
+});
+
+test('moveChapter：同卷上下拖动，从当前显示顺序起算且不改动入参', () => {
+  // 故意给一个尚未手动排过序、底层倒序的书，验证首次拖动基于显示顺序
+  const book = {
+    chapters: [
+      { id: 'c3', title: '第3章', volume: '正文' },
+      { id: 'c1', title: '第1章', volume: '正文' },
+      { id: 'c2', title: '第2章', volume: '正文' },
+    ],
+  };
+  const before = book.chapters.map((c) => c.id);
+
+  // 显示顺序是 c1, c2, c3；把 c3 拖到 c1 前面 → c3, c1, c2
+  const up = moveChapter(book, 'c3', { chapterId: 'c1', position: 'before' });
+  assert.equal(up.changed, true);
+  assert.deepEqual(up.chapters.map((c) => c.id), ['c3', 'c1', 'c2']);
+  assert.deepEqual(book.chapters.map((c) => c.id), before, '不能就地改掉原数组');
+
+  // 把 c1 拖到 c3 后面（基于新顺序 c3, c1, c2，属于原地不动）→ changed=false
+  const noop = moveChapter({ chapters: up.chapters, chapterOrderManual: true }, 'c1', {
+    chapterId: 'c3',
+    position: 'after',
+  });
+  assert.equal(noop.changed, false);
+
+  // 把 c3 拖到 c2 后面 → c1, c2, c3
+  const down = moveChapter({ chapters: up.chapters, chapterOrderManual: true }, 'c3', {
+    chapterId: 'c2',
+    position: 'after',
+  });
+  assert.equal(down.changed, true);
+  assert.deepEqual(down.chapters.map((c) => c.id), ['c1', 'c2', 'c3']);
+});
+
+test('moveChapter：跨卷拖动会更新所属分卷，边界相邻章跨卷也判定为有变化', () => {
+  const book = {
+    chapterOrderManual: true,
+    chapters: [
+      { id: 'c1', title: '第1章', volume: '第一卷' },
+      { id: 'c2', title: '第2章', volume: '第一卷' },
+      { id: 'c3', title: '第3章', volume: '第二卷' },
+      { id: 'c4', title: '第4章', volume: '第二卷' },
+    ],
+  };
+
+  // c2 是第一卷末章，c3 是第二卷首章；把 c2 拖到 c3 前面，平铺顺序仍是 c1,c2,c3,c4，但 c2 归属变成了第二卷
+  const crossEdge = moveChapter(book, 'c2', { chapterId: 'c3', position: 'before' });
+  assert.equal(crossEdge.changed, true);
+  assert.equal(crossEdge.volume, '第二卷');
+  assert.deepEqual(
+    crossEdge.chapters.map((c) => `${c.volume}:${c.id}`),
+    ['第一卷:c1', '第二卷:c2', '第二卷:c3', '第二卷:c4'],
+  );
+  assert.equal(book.chapters[1].volume, '第一卷', '不能改动原章节对象的 volume');
+});
+
+test('moveChapter：拖到分卷标题上可归入该卷开头或末尾', () => {
+  const book = {
+    chapterOrderManual: true,
+    chapters: [
+      { id: 'c1', title: '第1章', volume: '第一卷' },
+      { id: 'c2', title: '第2章', volume: '第一卷' },
+      { id: 'c3', title: '第3章', volume: '第二卷' },
+    ],
+  };
+
+  const toEnd = moveChapter(book, 'c1', { volume: '第二卷', position: 'end' });
+  assert.equal(toEnd.changed, true);
+  assert.deepEqual(
+    toEnd.chapters.map((c) => `${c.volume}:${c.id}`),
+    ['第一卷:c2', '第二卷:c3', '第二卷:c1'],
+  );
+
+  const toStart = moveChapter(book, 'c1', { volume: '第二卷', position: 'start' });
+  assert.equal(toStart.changed, true);
+  assert.deepEqual(
+    toStart.chapters.map((c) => `${c.volume}:${c.id}`),
+    ['第一卷:c2', '第二卷:c1', '第二卷:c3'],
+  );
+
+  // 单章卷拖回自己卷头不产生变化
+  const soloNoop = moveChapter(book, 'c3', { volume: '第二卷', position: 'start' });
+  assert.equal(soloNoop.changed, false);
+});
+
+test('mergeChapters：手动排序书同步新章节时保留本地顺序，未手动排序书整体排顺', () => {
+  const manualBook = {
+    chapterOrderManual: true,
+    chapters: [
+      { id: 'c2', title: '第2章', volume: '第一卷' },
+      { id: 'c1', title: '第1章', volume: '第一卷' },
+    ],
+  };
+  const mergedManual = mergeChapters(manualBook, [
+    { id: 'c4', title: '第4章', volume: '第一卷' },
+    { id: 'c3', title: '第3章', volume: '第一卷' },
+  ]);
+  assert.deepEqual(mergedManual.map((c) => c.id), ['c2', 'c1', 'c3', 'c4']);
+
+  const autoBook = {
+    chapterOrderManual: false,
+    chapters: [
+      { id: 'c2', title: '第2章', volume: '第一卷' },
+      { id: 'c1', title: '第1章', volume: '第一卷' },
+    ],
+  };
+  const mergedAuto = mergeChapters(autoBook, [
+    { id: 'c4', title: '第4章', volume: '第一卷' },
+    { id: 'c3', title: '第3章', volume: '第一卷' },
+  ]);
+  assert.deepEqual(mergedAuto.map((c) => c.id), ['c1', 'c2', 'c3', 'c4']);
 });
