@@ -1,15 +1,24 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "type": "app",
-  "size": 3410867,
-  "sha256": "b221705de41ad896386e97d958fa7eca458c1f1d50266f883b202f2f95e452b1",
+  "size": 3415147,
+  "sha256": "67d0a94ff0810e3d5d0feda8d8153a41800ec470e3f90555dc5761aff3a11426",
   "url": [
-    "https://cdn.jsdelivr.net/gh/moonlight3323/ciweimao-writer-tool@main/update/assets/ciweimao-writer-tool-v1.2.0-app.zip",
-    "https://fastly.jsdelivr.net/gh/moonlight3323/ciweimao-writer-tool@main/update/assets/ciweimao-writer-tool-v1.2.0-app.zip",
-    "https://gcore.jsdelivr.net/gh/moonlight3323/ciweimao-writer-tool@main/update/assets/ciweimao-writer-tool-v1.2.0-app.zip",
-    "https://raw.githubusercontent.com/moonlight3323/ciweimao-writer-tool/main/update/assets/ciweimao-writer-tool-v1.2.0-app.zip"
+    "https://cdn.jsdelivr.net/gh/moonlight3323/ciweimao-writer-tool@main/update/assets/ciweimao-writer-tool-v1.2.1-app.zip",
+    "https://fastly.jsdelivr.net/gh/moonlight3323/ciweimao-writer-tool@main/update/assets/ciweimao-writer-tool-v1.2.1-app.zip",
+    "https://gcore.jsdelivr.net/gh/moonlight3323/ciweimao-writer-tool@main/update/assets/ciweimao-writer-tool-v1.2.1-app.zip",
+    "https://raw.githubusercontent.com/moonlight3323/ciweimao-writer-tool/main/update/assets/ciweimao-writer-tool-v1.2.1-app.zip"
   ],
   "changes": [
+    {
+      "version": "1.2.1",
+      "date": "2026-11-28",
+      "items": [
+        "章节目录支持直接拖动调整位置：可在同一分卷内上下排序，也可跨卷拖动到目标章节前后，或直接拖到分卷标题上归入该卷。",
+        "拖动过程提供落点提示线、分卷高亮、收起分卷悬停自动展开与长目录边缘自动滚动，不会打断当前正文编辑。",
+        "手动调整后的章节顺序会持久化保存，重启软件或后续同步作者后台新章节时不会覆盖已排好的本地顺序。"
+      ]
+    },
     {
       "version": "1.2.0",
       "date": "2026-11-23",
